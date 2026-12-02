@@ -1,0 +1,388 @@
+`timescale 1ns / 1ps
+
+module vga_pingpong (
+    input wire clk,             // 100MHz 系統時脈 (Y9)
+    input wire rst,             // 重置按鍵 BTNC (P16)
+    input wire btn_p1_up,       // P1(左藍) 上移 BTNU (T18)
+    input wire btn_p1_down,     // P1(左藍) 下移 BTNL (N15)
+    input wire btn_p2_up,       // P2(右橘) 上移 BTNR (R18)
+    input wire btn_p2_down,     // P2(右橘) 下移 BTND (R16)
+    input wire [1:0] speed_sw,  // 球速調整開關 SW3, SW2 (F21, H22)
+    output reg hsync,           // VGA 水平同步 (V4)
+    output reg vsync,           // VGA 垂直同步 (U6)
+    output reg [3:0] vga_r,     // VGA 紅
+    output reg [3:0] vga_g,     // VGA 綠
+    output reg [3:0] vga_b      // VGA 藍
+);
+
+    // ==========================================
+    // 1. 640x480 @ 60Hz VGA 時序產生器 (100MHz -> 25MHz Pixel Enable)
+    // ==========================================
+    reg [1:0] clk_div;
+    wire pix_en = (clk_div == 2'd3);
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) clk_div <= 2'd0;
+        else     clk_div <= clk_div + 2'd1;
+    end
+
+    reg [9:0] h_cnt; // 0 ~ 799
+    reg [9:0] v_cnt; // 0 ~ 524
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            h_cnt <= 10'd0;
+            v_cnt <= 10'd0;
+        end else if (pix_en) begin
+            if (h_cnt == 10'd799) begin
+                h_cnt <= 10'd0;
+                if (v_cnt == 10'd524) v_cnt <= 10'd0;
+                else                  v_cnt <= v_cnt + 10'd1;
+            end else begin
+                h_cnt <= h_cnt + 10'd1;
+            end
+        end
+    end
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            hsync <= 1'b1;
+            vsync <= 1'b1;
+        end else if (pix_en) begin
+            hsync <= ~((h_cnt >= 10'd656) && (h_cnt < 10'd752));
+            vsync <= ~((v_cnt >= 10'd490) && (v_cnt < 10'd492));
+        end
+    end
+
+    wire video_on   = (h_cnt < 10'd640) && (v_cnt < 10'd480);
+    wire frame_tick = pix_en && (h_cnt == 10'd0) && (v_cnt == 10'd0); // 60Hz 畫面更新脈衝
+
+    // ==========================================
+    // 2. 遊戲狀態機與物理引擎 (60Hz 更新，先得 5 分者贏)
+    // ==========================================
+    localparam S_SERVE  = 2'd0; // 等待發球
+    localparam S_PLAY   = 2'd1; // 對打中
+    localparam S_WIN_P1 = 2'd2; // 左方(藍)先得5分獲勝
+    localparam S_WIN_P2 = 2'd3; // 右方(橘)先得5分獲勝
+
+    localparam SERVE_CENTER = 2'd0; // 最一開始：中線發球
+    localparam SERVE_P1     = 2'd1; // P1 贏球：左半邊發球
+    localparam SERVE_P2     = 2'd2; // P2 贏球：右半邊發球
+
+    localparam WIN_SCORE = 4'd5;    // 先五分者贏
+    localparam PADDLE_W  = 10'd10;
+    localparam PADDLE_H  = 10'd80;
+    localparam P1_X      = 10'd30;
+    localparam P2_X      = 10'd600;
+    localparam BALL_SIZE = 10'd10;
+
+    reg [1:0] state;
+    reg [1:0] serve_type;
+    reg [3:0] score_p1, score_p2;
+    reg [9:0] p1_y, p2_y;
+    reg [9:0] ball_x, ball_y;
+    reg signed [9:0] ball_dx, ball_dy;
+    reg [5:0] wait_cnt;       // 飽和計時器（防誤觸冷卻，不溢位）
+    reg [5:0] blink_cnt;      // 自由計數器（供勝利畫面持續閃爍）
+
+    wire signed [9:0] base_speed = (speed_sw == 2'b00) ? 10'sd4 :
+                                   (speed_sw == 2'b01) ? 10'sd6 :
+                                   (speed_sw == 2'b10) ? 10'sd8 : 10'sd10;
+
+    wire p1_btn  = btn_p1_up | btn_p1_down;
+    wire p2_btn  = btn_p2_up | btn_p2_down;
+    wire any_btn = p1_btn | p2_btn;
+
+    always @(posedge clk or posedge rst) begin
+        if (rst) begin
+            state      <= S_SERVE;
+            serve_type <= SERVE_CENTER; // 只有最一開始在中線發球
+            score_p1   <= 4'd0;
+            score_p2   <= 4'd0;
+            p1_y       <= 10'd200;
+            p2_y       <= 10'd200;
+            ball_x     <= 10'd315;
+            ball_y     <= 10'd235;
+            ball_dx    <= 10'sd5;
+            ball_dy    <= 10'sd3;
+            wait_cnt   <= 6'd0;
+            blink_cnt  <= 6'd0;
+        end else if (frame_tick) begin
+            blink_cnt <= blink_cnt + 6'd1;
+            if (wait_cnt < 6'd63)
+                wait_cnt <= wait_cnt + 6'd1;
+
+            // --- 球拍上下移動 ---
+            if (state == S_SERVE || state == S_PLAY) begin
+                if (btn_p1_up && p1_y > 10'd12)
+                    p1_y <= p1_y - 10'd6;
+                else if (btn_p1_down && p1_y < (10'd468 - PADDLE_H))
+                    p1_y <= p1_y + 10'd6;
+
+                if (btn_p2_up && p2_y > 10'd12)
+                    p2_y <= p2_y - 10'd6;
+                else if (btn_p2_down && p2_y < (10'd468 - PADDLE_H))
+                    p2_y <= p2_y + 10'd6;
+            end
+
+            // --- 遊戲主狀態機 ---
+            case (state)
+                S_SERVE: begin
+                    case (serve_type)
+                        SERVE_CENTER: begin
+                            // 最一開始：停在中線，任一方按鍵即可開球
+                            ball_x <= 10'd315;
+                            ball_y <= 10'd235;
+                            if (wait_cnt > 6'd20 && any_btn) begin
+                                ball_dx <= blink_cnt[0] ? base_speed : -base_speed;
+                                ball_dy <= (btn_p1_up || btn_p2_up) ? -10'sd3 : 10'sd3;
+                                state   <= S_PLAY;
+                            end
+                        end
+
+                        SERVE_P1: begin
+                            // P1 贏球：球停在左半邊 P1 球拍前，只有 P1 按鈕能發球
+                            ball_x <= P1_X + PADDLE_W + 10'd8;
+                            ball_y <= p1_y + 10'd35;
+                            if (wait_cnt > 6'd20 && p1_btn) begin
+                                ball_dx <= base_speed; // 往右發給 P2
+                                ball_dy <= btn_p1_up ? -10'sd3 : 10'sd3;
+                                state   <= S_PLAY;
+                            end
+                        end
+
+                        SERVE_P2: begin
+                            // P2 贏球：球停在右半邊 P2 球拍前，只有 P2 按鈕能發球
+                            ball_x <= P2_X - BALL_SIZE - 10'd8;
+                            ball_y <= p2_y + 10'd35;
+                            if (wait_cnt > 6'd20 && p2_btn) begin
+                                ball_dx <= -base_speed; // 往左發給 P1
+                                ball_dy <= btn_p2_up ? -10'sd3 : 10'sd3;
+                                state   <= S_PLAY;
+                            end
+                        end
+
+                        default: serve_type <= SERVE_CENTER;
+                    endcase
+                end
+
+                S_PLAY: begin
+                    // 1. 上下邊界反彈
+                    if ($signed({1'b0, ball_y}) + ball_dy <= 11'sd10) begin
+                        ball_y  <= 10'd10;
+                        ball_dy <= -ball_dy;
+                    end else if ($signed({1'b0, ball_y}) + ball_dy >= 11'sd460) begin
+                        ball_y  <= 10'd460;
+                        ball_dy <= -ball_dy;
+                    end else begin
+                        ball_y <= $signed({1'b0, ball_y}) + ball_dy;
+                    end
+
+                    // 2. 左球拍 (P1) 碰撞偵測
+                    if (ball_dx < 0 &&
+                        ball_x <= (P1_X + PADDLE_W) && (ball_x + BALL_SIZE) >= P1_X &&
+                        (ball_y + BALL_SIZE) >= p1_y && ball_y <= (p1_y + PADDLE_H)) begin
+                        ball_x  <= P1_X + PADDLE_W;
+                        ball_dx <= base_speed;
+                        if ((ball_y + 10'd5) < (p1_y + 10'd25))      ball_dy <= -10'sd4;
+                        else if ((ball_y + 10'd5) > (p1_y + 10'd55)) ball_dy <=  10'sd4;
+                        else                                         ball_dy <= (ball_dy >= 0) ? 10'sd2 : -10'sd2;
+                    end
+                    // 3. 右球拍 (P2) 碰撞偵測
+                    else if (ball_dx > 0 &&
+                             (ball_x + BALL_SIZE) >= P2_X && ball_x <= (P2_X + PADDLE_W) &&
+                             (ball_y + BALL_SIZE) >= p2_y && ball_y <= (p2_y + PADDLE_H)) begin
+                        ball_x  <= P2_X - BALL_SIZE;
+                        ball_dx <= -base_speed;
+                        if ((ball_y + 10'd5) < (p2_y + 10'd25))      ball_dy <= -10'sd4;
+                        else if ((ball_y + 10'd5) > (p2_y + 10'd55)) ball_dy <=  10'sd4;
+                        else                                         ball_dy <= (ball_dy >= 0) ? 10'sd2 : -10'sd2;
+                    end
+                    // 4. 得分與「贏家半邊發球 / 先五分獲勝」判定
+                    else if ($signed({1'b0, ball_x}) + ball_dx <= 11'sd8) begin
+                        // P2 贏得這分
+                        wait_cnt <= 6'd0;
+                        if (score_p2 + 4'd1 >= WIN_SCORE) begin
+                            score_p2 <= WIN_SCORE;
+                            state    <= S_WIN_P2;
+                        end else begin
+                            score_p2   <= score_p2 + 4'd1;
+                            serve_type <= SERVE_P2; // 下一球由 P2 在右半邊發球
+                            ball_x     <= P2_X - BALL_SIZE - 10'd8;
+                            ball_y     <= p2_y + 10'd35;
+                            state      <= S_SERVE;
+                        end
+                    end else if ($signed({1'b0, ball_x}) + ball_dx >= 11'sd622) begin
+                        // P1 贏得這分
+                        wait_cnt <= 6'd0;
+                        if (score_p1 + 4'd1 >= WIN_SCORE) begin
+                            score_p1 <= WIN_SCORE;
+                            state    <= S_WIN_P1;
+                        end else begin
+                            score_p1   <= score_p1 + 4'd1;
+                            serve_type <= SERVE_P1; // 下一球由 P1 在左半邊發球
+                            ball_x     <= P1_X + PADDLE_W + 10'd8;
+                            ball_y     <= p1_y + 10'd35;
+                            state      <= S_SERVE;
+                        end
+                    end else begin
+                        ball_x <= $signed({1'b0, ball_x}) + ball_dx;
+                    end
+                end
+
+                S_WIN_P1, S_WIN_P2: begin
+                    // 勝利畫面停留至少 0.5 秒後，按任意鍵歸零並回到中線重新開局
+                    if (wait_cnt > 6'd30 && any_btn) begin
+                        score_p1   <= 4'd0;
+                        score_p2   <= 4'd0;
+                        p1_y       <= 10'd200;
+                        p2_y       <= 10'd200;
+                        serve_type <= SERVE_CENTER;
+                        wait_cnt   <= 6'd0;
+                        state      <= S_SERVE;
+                    end
+                end
+            endcase
+        end
+    end
+
+    // ==========================================
+    // 3. 像素繪圖輔助函數 (七段大數字 & 巨型 WIN 字樣)
+    // ==========================================
+    function is_digit_px;
+        input [3:0] num;
+        input [9:0] dx;
+        input [9:0] dy;
+        reg sa, sb, sc, sd, se, sf, sg;
+        begin
+            sa = (dy < 10'd8);
+            sg = (dy >= 10'd31) && (dy < 10'd39);
+            sd = (dy >= 10'd62);
+            sf = (dx < 10'd8)  && (dy < 10'd39);
+            sb = (dx >= 10'd32) && (dy < 10'd39);
+            se = (dx < 10'd8)  && (dy >= 10'd31);
+            sc = (dx >= 10'd32) && (dy >= 10'd31);
+
+            case (num)
+                4'd0: is_digit_px = sa | sb | sc | sd | se | sf;
+                4'd1: is_digit_px = sb | sc;
+                4'd2: is_digit_px = sa | sb | sg | se | sd;
+                4'd3: is_digit_px = sa | sb | sg | sc | sd;
+                4'd4: is_digit_px = sf | sg | sb | sc;
+                4'd5: is_digit_px = sa | sf | sg | sc | sd;
+                default: is_digit_px = 1'b0;
+            endcase
+        end
+    endfunction
+
+    function is_win_px;
+        input [9:0] wx;
+        input [9:0] wy;
+        reg char_w, char_i, char_n;
+        begin
+            char_w = (wx < 10'd10) ||
+                     (wx >= 10'd40 && wx < 10'd50) ||
+                     (wx >= 10'd20 && wx < 10'd30 && wy >= 10'd25) ||
+                     (wy >= 10'd50 && wx < 10'd50);
+            char_i = (wx >= 10'd65 && wx < 10'd85 && wy < 10'd10) ||
+                     (wx >= 10'd70 && wx < 10'd80) ||
+                     (wx >= 10'd65 && wx < 10'd85 && wy >= 10'd50);
+            char_n = (wx >= 10'd100 && wx < 10'd110) ||
+                     (wx >= 10'd140 && wx < 10'd150) ||
+                     ((wx >= 10'd100 && wx < 10'd150) &&
+                      ((wx - 10'd100) * 10'd6 >= wy * 10'd4) &&
+                      ((wx - 10'd100) * 10'd6 <= wy * 10'd4 + 10'd60));
+
+            is_win_px = char_w | char_i | char_n;
+        end
+    endfunction
+
+    // ==========================================
+    // 4. 畫面合成與勝利特效渲染 (RGB 輸出)
+    // ==========================================
+    wire blink_fast = blink_cnt[3]; // 快速閃爍 (~7.5Hz)
+    wire blink_slow = blink_cnt[4]; // 節奏閃爍 (~3.75Hz)
+
+    wire in_center_line = (h_cnt >= 10'd318) && (h_cnt <= 10'd321) && (v_cnt[4] == 1'b0);
+
+    wire in_p1_paddle = (h_cnt >= P1_X) && (h_cnt < P1_X + PADDLE_W) &&
+                        (v_cnt >= p1_y) && (v_cnt < p1_y + PADDLE_H);
+
+    wire in_p2_paddle = (h_cnt >= P2_X) && (h_cnt < P2_X + PADDLE_W) &&
+                        (v_cnt >= p2_y) && (v_cnt < p2_y + PADDLE_H);
+
+    wire in_ball = (state == S_SERVE || state == S_PLAY) &&
+                   (h_cnt >= ball_x) && (h_cnt < ball_x + BALL_SIZE) &&
+                   (v_cnt >= ball_y) && (v_cnt < ball_y + BALL_SIZE);
+
+    wire in_score_p1 = (h_cnt >= 10'd245) && (h_cnt < 10'd285) &&
+                       (v_cnt >= 10'd40)  && (v_cnt < 10'd110) &&
+                       is_digit_px(score_p1, h_cnt - 10'd245, v_cnt - 10'd40);
+
+    wire in_score_p2 = (h_cnt >= 10'd355) && (h_cnt < 10'd395) &&
+                       (v_cnt >= 10'd40)  && (v_cnt < 10'd110) &&
+                       is_digit_px(score_p2, h_cnt - 10'd355, v_cnt - 10'd40);
+
+    wire in_win_text_p1 = (state == S_WIN_P1) &&
+                          (h_cnt >= 10'd85)  && (h_cnt < 10'd235) &&
+                          (v_cnt >= 10'd210) && (v_cnt < 10'd270) &&
+                          is_win_px(h_cnt - 10'd85, v_cnt - 10'd210);
+
+    wire in_win_text_p2 = (state == S_WIN_P2) &&
+                          (h_cnt >= 10'd405) && (h_cnt < 10'd555) &&
+                          (v_cnt >= 10'd210) && (v_cnt < 10'd270) &&
+                          is_win_px(h_cnt - 10'd405, v_cnt - 10'd210);
+
+    wire in_win_border_p1 = (state == S_WIN_P1) && (h_cnt < 10'd316) &&
+                            (h_cnt < 10'd12 || h_cnt >= 10'd304 || v_cnt < 10'd12 || v_cnt >= 10'd468);
+
+    wire in_win_border_p2 = (state == S_WIN_P2) && (h_cnt >= 10'd324) &&
+                            (h_cnt < 10'd336 || h_cnt >= 10'd628 || v_cnt < 10'd12 || v_cnt >= 10'd468);
+
+    always @(*) begin
+        if (!video_on) begin
+            {vga_r, vga_g, vga_b} = 12'h000;
+        end
+        else if (in_win_text_p1 || in_win_text_p2) begin
+            {vga_r, vga_g, vga_b} = blink_fast ? 12'hFFF : 12'hFE0;
+        end
+        else if (in_win_border_p1) begin
+            {vga_r, vga_g, vga_b} = blink_fast ? 12'h0FF : 12'h06A;
+        end
+        else if (in_win_border_p2) begin
+            {vga_r, vga_g, vga_b} = blink_fast ? 12'hFB0 : 12'h930;
+        end
+        else if (in_ball) begin
+            {vga_r, vga_g, vga_b} = 12'hFFF;
+        end
+        else if (in_p1_paddle || in_score_p1) begin
+            if (state == S_WIN_P1)
+                {vga_r, vga_g, vga_b} = blink_fast ? 12'hFFF : 12'h0CF;
+            else if (state == S_WIN_P2)
+                {vga_r, vga_g, vga_b} = 12'h123;
+            else
+                {vga_r, vga_g, vga_b} = 12'h0AF;
+        end
+        else if (in_p2_paddle || in_score_p2) begin
+            if (state == S_WIN_P2)
+                {vga_r, vga_g, vga_b} = blink_fast ? 12'hFFF : 12'hF80;
+            else if (state == S_WIN_P1)
+                {vga_r, vga_g, vga_b} = 12'h321;
+            else
+                {vga_r, vga_g, vga_b} = 12'hF70;
+        end
+        else if (in_center_line) begin
+            {vga_r, vga_g, vga_b} = 12'hFFF;
+        end
+        else if (state == S_WIN_P1 && h_cnt < 10'd316) begin
+            {vga_r, vga_g, vga_b} = blink_slow ? 12'h036 : 12'h013;
+        end
+        else if (state == S_WIN_P2 && h_cnt >= 10'd324) begin
+            {vga_r, vga_g, vga_b} = blink_slow ? 12'h520 : 12'h210;
+        end
+        else begin
+            {vga_r, vga_g, vga_b} = 12'h000;
+        end
+    end
+
+endmodule
