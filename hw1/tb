@@ -1,0 +1,50 @@
+`timescale 1ns / 1ps
+
+module two_count_tb;
+
+    // 宣告連接到 DUT 的訊號
+    reg        clk;
+    reg        rst;
+    wire [3:0] count1_out;
+    wire [7:0] count2_out;
+
+    // 例化頂層模組
+    twocount uut (
+        .clk(clk),
+        .rst(rst),
+        .count1_out(count1_out),
+        .count2_out(count2_out)
+    );
+
+    // 產生時脈訊號 (週期 10ns)
+    initial begin
+        clk = 0;
+        forever #5 clk = ~clk;
+    end
+
+    // 測試流程
+    initial begin
+        // 初始化與重置
+        rst = 1'b1;
+        #15;
+        rst = 1'b0; // 觸發非同步重置 (Active-low)
+        #20;
+        rst = 1'b1; // 結束重置，開始正常運作
+
+        // 等待足夠長的時間，讓 FSM 完整切換狀態
+        // 狀態 0: count1 數到 9 (約需 100ns)
+        // 狀態 1: count2 從 253 減到 17 (約需 2360ns)
+        #30000;
+
+        // 結束模擬
+        $display("Simulation Finished.");
+        $finish;
+    end
+
+    // (選擇性) 產生 VCD 檔供 GTKWave 觀察波形
+    initial begin
+        $dumpfile("homework923.vcd");
+        $dumpvars(0, twocount);
+    end
+
+endmodule
