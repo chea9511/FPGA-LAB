@@ -216,7 +216,7 @@ T_{\text{color}} = 2 \times \left(2^{\text{PWM\_RESOLUTION}} - 1\right) \times \
 2. **VGA 色彩與實體 LED 完全同步**：`vga_r[3:0]`、`vga_g[3:0]`、`vga_b[3:0]` 僅於對應 `led_*` 作用期間輸出非零數值，其餘時間恆定輸出 `0`，證實 `.led({led_r, led_b, led_g})` 匯流排對應與純藍修正邏輯無誤。
 3. **VGA 水平同步與消隱區運作正常**：`hsync` 每隔約 `32,000 ns` 穩定輸出同步脈衝，且 `vga_r/g/b` 在水平消隱期間（Blanking Interval）皆確實歸零；因單幀掃描週期為 `16.8 ms`，此 `1.1 ms` 視窗位於有效垂直掃描區間內，故 `vsync` 穩定維持低電位。
 
-![HW2 Breathing Light and VGA Simulation Waveform](../images/hw2_sim_breathlight_vga.png)
+![HW2 Breathing Light and VGA Simulation Waveform](./images/hw2_sim_breathlight_vga.png)
 
 ---
 
