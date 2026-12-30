@@ -63,8 +63,8 @@ flowchart LR
 
 | 參數名稱 | 預設值 | 模擬測試建議值 | 功能說明 |
 | :--- | :---: | :---: | :--- |
-| `PWM_RESOLUTION` | `8` | `8` | 決定 PWM 計數器與亮度調變位元寬度（$2^N$ 階） |
-| `T_STEP_TICKS` | `100000` | `10` (`0x0A`) | 決定亮度每變化 1 階所需等待的時脈數（$\Delta t$）；模擬時調小以縮短波形觀察時間 |
+| `PWM_RESOLUTION` | `8` | `8` | 決定 PWM 計數器與亮度調變位元寬度（`2^N` 階） |
+| `T_STEP_TICKS` | `100000` | `10` (`0x0A`) | 決定亮度每變化 1 階所需等待的時脈數（Δt）；模擬時調小以縮短波形觀察時間 |
 
 ### 頂層 I/O 介面（Ports）
 
@@ -113,7 +113,7 @@ flowchart LR
   * `cycle_done` 預設每拍自動清零，確保僅在換色瞬間維持 1 個 Clock Cycle。
   * **漸亮階段（`fade_dir == 0`）**：每次 `step_en` 使 `duty_cycle + 1`；當 `duty_cycle == 254`（最大值減 1）時預先翻轉 `fade_dir <= 1`，使下拍到達峰值 `255` 後即轉為遞減。
   * **漸暗階段（`fade_dir == 1`）**：每次 `step_en` 使 `duty_cycle - 1`；當 `duty_cycle == 1` 時翻轉 `fade_dir <= 0` 並拉高 `cycle_done <= 1`，使下拍回到 `0` 的同時通知換色。
-  * **單次呼吸總步數**：上數 `255` 步 + 下數 `255` 步 = **`510` 步**（通式：$2 \times (2^{\text{PWM\_RESOLUTION}} - 1)$）。
+  * **單次呼吸總步數**：上數 `255` 步 + 下數 `255` 步 = **`510` 步**（通式：`2 × (2^PWM_RESOLUTION - 1)`）。
 
 ---
 
@@ -146,10 +146,14 @@ stateDiagram-v2
 
 * **核心功用**：將總體呼吸亮度 `duty_cycle` 與各色最大權重 `max_r / g / b` 進行定點數比例縮放，再透過高速自由計數器比較，輸出三通道獨立之 PWM 方波。
 * **介面定義**：輸入 `clk`、`rst_n`、`duty_cycle`、`max_r`、`max_g`、`max_b`；輸出 `led_r`、`led_g`、`led_b`。
-* **運作邏輯**：
-  1. **亮度權重縮放（Fixed-Point Scaling）**：將 `duty_cycle` 與 `max_*` 相乘得到 `2 * PWM_RESOLUTION` 位元乘積，並截取高半部 `[2N-1 : N]` 作為實際比較門檻 `target_*`（等同於除以 $2^N$）：
-     $$\text{target}_c = \left\lfloor \frac{\text{duty\_cycle} \times \text{max}_c}{2^{\text{PWM\_RESOLUTION}}} \right\rfloor \quad (c \in \{r, g, b\})$$
-  2. **載波比較輸出**：內部 `pwm_cnt` 每個 `posedge clk` 自由遞增（`0`～`255` 循環）；當 `pwm_cnt < target_c` 時輸出 `1'b1`，否則輸出 `1'b0`。
+
+#### 運作邏輯
+1. **亮度權重縮放（Fixed-Point Scaling）**：將 `duty_cycle` 與 `max_*` 相乘得到 `2 * PWM_RESOLUTION` 位元乘積，並截取高半部 `[2N-1 : N]` 作為實際比較門檻 `target_*`（等同於除以 `2^N`）。
+2. **載波比較輸出**：內部 `pwm_cnt` 每個 `posedge clk` 自由遞增（`0`～`255` 循環）；當 `pwm_cnt < target_*` 時輸出 `1'b1`，否則輸出 `1'b0`。
+
+```math
+\text{target}_c = \left\lfloor \frac{\text{duty\_cycle} \times \text{max}_c}{2^{\text{PWM\_RESOLUTION}}} \right\rfloor \quad (c \in \{r, g, b\})
+```
 
 ---
 
@@ -161,9 +165,9 @@ stateDiagram-v2
 #### 640×480 掃描時序參數表
 
 | 掃描方向 | Sync Pulse | Back Porch | Active Video | Front Porch | 總週期（Period） | 有效區間（`valid_flag`） |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **水平（Horizontal）** | `96` | `48` | `640` | `16` | **`800` pixels** | `h_counter` $\in [144, 784]$ |
-| **垂直（Vertical）** | `2` | `33` | `480` | `10` | **`525` lines** | `v_counter` $\in [35, 515]$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **水平（Horizontal）** | `96` | `48` | `640` | `16` | **`800` pixels** | `h_counter` ∈ `[144, 784]` |
+| **垂直（Vertical）** | `2` | `33` | `480` | `10` | **`525` lines** | `v_counter` ∈ `[35, 515]` |
 
 #### LED 匯流排接線與色彩解碼表
 
@@ -180,16 +184,22 @@ stateDiagram-v2
 
 ## 5. 時序與週期分析（Timing & Period Analysis）
 
-以標準 VGA 640×480@60Hz 像素時脈 **`25 MHz`（週期 $T_{clk} = 40\text{ ns}$）** 為基準推算：
+以標準 VGA 640×480@60Hz 像素時脈 **`25 MHz`**（週期 `T_clk = 40 ns`）為基準推算：
 
-* **單色完整呼吸週期（$T_{\text{color}}$）**：
-  $$T_{\text{color}} = 2 \times (2^{\text{PWM\_RESOLUTION}} - 1) \times \text{T\_STEP\_TICKS} \times T_{clk}$$
-  * **硬體預設參數（`T_STEP_TICKS = 100,000`）**：$510 \times 100,000 \times 40\text{ ns} = \mathbf{2.04\text{ s}}$（紅→綠→藍完整三色輪播約 `6.12 s`）。
-  * **模擬加速參數（`SIM_T_TICKS = 10` / `0x0A`）**：$510 \times 10 \times 40\text{ ns} = \mathbf{204,000\text{ ns}}$（`204 µs` / 色，完整三色輪播約 `612 µs`）。
-* **PWM 載波週期**：$2^8 \times 40\text{ ns} = \mathbf{10.24\text{ µs}}$（載波頻率約 `97.66 kHz`，遠高於人眼視覺暫留門檻）。
-* **VGA 掃描週期**：
-  * 水平掃描線週期（Line Time）：$800 \times 40\text{ ns} = \mathbf{32\text{ µs}}$（水平頻率 `31.25 kHz`）。
-  * 單張完整畫面週期（Frame Time）：$800 \times 525 \times 40\text{ ns} = \mathbf{16.8\text{ ms}}$（更新率約 `59.52 Hz`）。
+### 單色完整呼吸週期（`T_color`）
+
+```math
+T_{\text{color}} = 2 \times \left(2^{\text{PWM\_RESOLUTION}} - 1\right) \times \text{T\_STEP\_TICKS} \times T_{\text{clk}}
+```
+
+* **硬體預設參數（`T_STEP_TICKS = 100,000`）**：`510 × 100,000 × 40 ns` = **`2.04 s`**（紅→綠→藍完整三色輪播約 `6.12 s`）。
+* **模擬加速參數（`SIM_T_TICKS = 10` / `0x0A`）**：`510 × 10 × 40 ns` = **`204,000 ns`**（`204 µs` / 色，完整三色輪播約 `612 µs`）。
+
+### PWM 載波與 VGA 掃描週期
+
+* **PWM 載波週期**：`256 × 40 ns` = **`10.24 µs`**（載波頻率約 `97.66 kHz`，遠高於人眼視覺暫留門檻）。
+* **VGA 水平掃描線週期（Line Time）**：`800 × 40 ns` = **`32 µs`**（水平頻率 `31.25 kHz`）。
+* **VGA 單張完整畫面週期（Frame Time）**：`800 × 525 × 40 ns` = **`16.8 ms`**（更新率約 `59.52 Hz`）。
 
 ---
 
